@@ -1,0 +1,21 @@
+name: Suggest an idea
+description: A model, an instruction, a check · Proposer une idée
+labels: [idea]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This page is public. Do not paste real answers, names or client data. · Cette page est publique. Ne collez ni vraies réponses, ni noms, ni données de client.
+  - type: textarea
+    id: study
+    attributes:
+      label: The study · L'étude
+      description: What were you trying to find out? · Que cherchiez-vous à savoir ?
+    validations:
+      required: true
+  - type: textarea
+    id: missing
+    attributes:
+      label: What was missing · Ce qui manquait
+    validations:
+      required: true

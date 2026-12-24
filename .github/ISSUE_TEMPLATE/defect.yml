@@ -1,0 +1,47 @@
+name: Report a defect
+description: Something does not work as expected · Signaler un défaut
+labels: [defect]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This page is public. Do not paste real answers, names or client data: make up a few rows that show the same problem.
+
+        Cette page est publique. Ne collez ni vraies réponses, ni noms, ni données de client : inventez quelques lignes qui montrent le même problème.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened · Ce qui s'est passé
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected · Ce que vous attendiez
+      description: What the model or the code should have done. · Ce que le modèle ou le code aurait dû faire.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to see it again · Comment le revoir
+      description: With an invented file if one is needed. · Avec un fichier inventé s'il en faut un.
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where · Où
+      options:
+        - fluxboard.co
+        - My own copy · Ma propre copie
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Browser and computer · Navigateur et ordinateur
+      placeholder: "Chrome 159, MacBook Air M4, 24 GB"
+  - type: input
+    id: model
+    attributes:
+      label: Model behind Carlos, if connected · Modèle derrière Carlos, si connecté
+      placeholder: "gemma4:12b"
