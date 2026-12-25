@@ -22,7 +22,13 @@ export const DEFAULT_ORIGIN = 'http://localhost:11434'
 /** Context and answer sizes of the 23/12/2026 bench. */
 export const CONTEXT_TOKENS = 24_576
 const MAX_ANSWER_TOKENS = 14_000
+/** Three leads of two sentences each: far under this. */
+const MAX_SHORT_TOKENS = 2_500
 const TIMEOUT_MS = 10 * 60_000
+/** How long the server keeps the model in memory after an answer. The leads are the last request of an analysis:
+ * the memory is freed a minute later, and asking for them again stays quick meanwhile. */
+const KEEP_BETWEEN_REQUESTS = '5m'
+const KEEP_AFTER_LEADS = '1m'
 
 /** Null when nothing is set. An address outside this computer is refused: the comments would leave it. */
 export function readLocalModelConfig(model: string | undefined, url: string | undefined): LocalModelConfig | null {
@@ -131,6 +137,17 @@ interface Chunk {
   choices?: Array<{ delta?: { content?: string }; finish_reason?: string | null }>
 }
 
+/** What is sent to the server, and what is done with each piece of the answer as it arrives. */
+interface Exchange {
+  message: string
+  /** JSON Schema the answer must follow; absent for an answer in prose. */
+  schema?: Record<string, unknown>
+  /** A short written answer: the lower ceiling of tokens, with or without a schema. */
+  short?: boolean
+  /** Called with the whole answer so far, each time it grows. */
+  onText?: (soFar: string) => void
+}
+
 /**
  * The server gave no answer at all: unreachable, refusing the request, or gone before the end. The next request would
  * end the same way, so a caller with several requests stops there. What belongs to ONE request is an ordinary error, and
@@ -144,29 +161,43 @@ export class LocalModelUnanswered extends Error {
   }
 }
 
-/** Asks for one JSON object. Throws `LocalModelUnanswered` when the server does not answer, a plain error on a bad answer. */
-export async function askLocalModel(config: LocalModelConfig, request: LocalModelRequest, signal: AbortSignal): Promise<unknown> {
+/** The whole answer. Throws `LocalModelUnanswered` when the server does not answer, a plain error on a bad answer. */
+async function answerOf(config: LocalModelConfig, asked: Exchange, signal: AbortSignal): Promise<string> {
   // The browser would open its question in the middle of an analysis: only « Connecter Carlos » may do that.
   if ((await readAccess()) === 'prompt') throw new LocalModelUnanswered('local model: the browser has not been asked for access yet')
-  const { text, stopped } = await exchange(config, request, signal).catch((error: unknown) => {
+  const { text, stopped } = await exchange(config, asked, signal).catch((error: unknown) => {
     if (error instanceof RequestFailed) throw new Error(error.message)
     if (error instanceof Error && error.name === 'TimeoutError' && !signal.aborted) throw new Error('local model: no answer within the time limit')
     throw new LocalModelUnanswered(error)
   })
   if (stopped === null) throw new LocalModelUnanswered('local model: answer cut (connection lost)')
   if (stopped !== 'stop') throw new Error(`local model: answer cut (${stopped})`)
-  return JSON.parse(text)
+  return text
+}
+
+/** Asks for one JSON object. Throws like `answerOf`. */
+export async function askLocalModel(config: LocalModelConfig, request: LocalModelRequest, signal: AbortSignal): Promise<unknown> {
+  return JSON.parse(await answerOf(config, request, signal))
+}
+
+/** Asks for a short written answer, in prose or as the text of one JSON object when a schema is given, and tells
+ * `onText` what is written so far. Throws like `answerOf`. */
+export async function askLocalModelForText(config: LocalModelConfig, message: string, signal: AbortSignal, onText?: (soFar: string) => void, schema?: Record<string, unknown>): Promise<string> {
+  return answerOf(config, { message, onText, schema, short: true }, signal)
 }
 
 /** The server answered this request with an error of its own: about this request, not about the server. */
 class RequestFailed extends Error {}
 
 /** The exchange with the server. Any throw here means it did not answer, except `RequestFailed` and the time limit. */
-async function exchange(config: LocalModelConfig, request: LocalModelRequest, signal: AbortSignal): Promise<{ text: string; stopped: string | null }> {
+async function exchange(config: LocalModelConfig, asked: Exchange, signal: AbortSignal): Promise<{ text: string; stopped: string | null }> {
   const limit = AbortSignal.any([signal, AbortSignal.timeout(TIMEOUT_MS)])
   const ollama = await isOllama(config.origin, limit)
-  const messages = [{ role: 'user', content: request.message }]
-  // Thinking is off in both: the bench measured it slower and no better for sorting.
+  const messages = [{ role: 'user', content: asked.message }]
+  const { schema } = asked
+  const maxTokens = asked.short || !schema ? MAX_SHORT_TOKENS : MAX_ANSWER_TOKENS
+  // Thinking is off in both: the bench measured it slower and no better for sorting, and the trial of a written
+  // reading on 24/12/2026 lost one answer in two with it.
   const response = await fetch(`${config.origin}${ollama ? '/api/chat' : '/v1/chat/completions'}`, {
     method: 'POST',
     // A redirection could take the comments out of this computer.
@@ -175,10 +206,10 @@ async function exchange(config: LocalModelConfig, request: LocalModelRequest, si
     headers: { 'content-type': 'application/json' },
     body: JSON.stringify(
       ollama
-        ? { model: config.model, messages, stream: true, think: false, format: request.schema, keep_alive: '10m', options: { num_ctx: CONTEXT_TOKENS, num_predict: MAX_ANSWER_TOKENS } }
+        ? { model: config.model, messages, stream: true, think: false, ...(schema ? { format: schema } : {}), keep_alive: asked.short ? KEEP_AFTER_LEADS : KEEP_BETWEEN_REQUESTS, options: { num_ctx: CONTEXT_TOKENS, num_predict: maxTokens } }
         : {
-            model: config.model, messages, stream: true, max_tokens: MAX_ANSWER_TOKENS, reasoning_effort: 'none',
-            response_format: { type: 'json_schema', json_schema: { name: 'answer', strict: true, schema: request.schema } },
+            model: config.model, messages, stream: true, max_tokens: maxTokens, reasoning_effort: 'none',
+            ...(schema ? { response_format: { type: 'json_schema', json_schema: { name: 'answer', strict: true, schema } } } : {}),
           },
     ),
   })
@@ -191,7 +222,9 @@ async function exchange(config: LocalModelConfig, request: LocalModelRequest, si
     if (!data || data === '[DONE]') continue
     const chunk = JSON.parse(data) as Chunk
     if (chunk.error) throw new RequestFailed(`local model: ${typeof chunk.error === 'string' ? chunk.error : chunk.error.message}`)
-    text += (ollama ? chunk.message?.content : chunk.choices?.[0]?.delta?.content) ?? ''
+    const piece = (ollama ? chunk.message?.content : chunk.choices?.[0]?.delta?.content) ?? ''
+    text += piece
+    if (piece) asked.onText?.(text)
     stopped = (ollama ? (chunk.done ? (chunk.done_reason ?? 'stop') : null) : chunk.choices?.[0]?.finish_reason) ?? stopped
   }
   return { text, stopped }

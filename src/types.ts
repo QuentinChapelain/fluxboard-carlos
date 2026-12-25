@@ -94,3 +94,28 @@ export const READ_ROLES = {
   identifiant: 'what names a row or a person',
 } as const
 export type ColumnReading = { role: keyof typeof READ_ROLES }
+
+/** What the code says of an observation: a gap, a gap to take with care, or a tie. */
+export type ObservationLabel = 'écart' | 'à nuancer' | 'égalité'
+
+/** The comments of the people an observation is about: addresses, the text is read in the rows of the file. */
+export interface ObservationQuotes {
+  /** Who they are, as the screen says it. */
+  who: string
+  sourceLabel: string
+  /** The columns of free text. */
+  columns: string[]
+  rowIndexes: number[]
+  /** On a gap, those whose own result is closer to their group's figure than to the other group's. */
+  bearing?: number[]
+}
+
+/** A lead as it is kept: the observation and the row of the comment are addresses, like above. */
+export interface ModelLead {
+  observationId: string
+  rowIndex: number
+  /** What could explain the gap. */
+  texte: string
+  /** What to look at to know. */
+  verifier: string
+}
