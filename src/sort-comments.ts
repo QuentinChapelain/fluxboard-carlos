@@ -3,7 +3,7 @@
 // and derives the tone. The requests are in French, like the comments.
 
 import type { LocalModelRequest } from './client.ts'
-import { polariteDuTheme, recalibrateQualiCitations, type QualiCitationsStats } from './check-quotes.ts'
+import { MAJORITE_THEME, polariteDuTheme, recalibrateQualiCitations, type QualiCitationsStats } from './check-quotes.ts'
 import type { FactCardQualiPending, ThematicEnrichment, ThemePolarity } from './types.ts'
 
 /** Under this many different comments, five topics would be one per comment: they are read faster than sorted. */
@@ -111,6 +111,19 @@ export function slotsRequest(texts: Text[], topics: string[]): LocalModelRequest
 /** A comment, or a topic, that only carries a request is neither praise nor complaint. */
 const polarityOf = (gene: boolean, plait: boolean): ThemePolarity => (gene && plait ? 'mixed' : gene ? 'negative' : plait ? 'positive' : 'neutral')
 
+/**
+ * The tone of a topic from what each comment says of it. Two thirds of requests make a topic of requests; fewer do not
+ * soften it: a complaint next to a wish is not a divided opinion. Nor is a complaint with a good word next to it: five
+ * people who complain, two of whom like the idea, make a topic people complain about. People who only praise still divide it.
+ */
+function toneOfTopic(votes: readonly ThemePolarity[]): ThemePolarity {
+  if (polariteDuTheme(votes) === 'neutral') return 'neutral'
+  const opinions = votes.filter((v) => v !== 'neutral')
+  const complaints = opinions.filter((v) => v !== 'positive').length
+  const praises = opinions.filter((v) => v !== 'negative').length
+  return complaints > praises && complaints >= MAJORITE_THEME * opinions.length ? 'negative' : polariteDuTheme(opinions)
+}
+
 /** From the slots to the sorted card. A comment with no topic on either side stays unsorted, and the card says so. */
 export function buildSorting({ componentId, card }: CommentCard, texts: Text[], topics: string[], answer: unknown): { enrichment: ThematicEnrichment; stats: QualiCitationsStats } {
   const slots = (answer ?? {}) as Record<string, Partial<Record<Side, unknown>> | undefined>
@@ -132,10 +145,7 @@ export function buildSorting({ componentId, card }: CommentCard, texts: Text[], 
     if (units.length === 0) return []
     // The first quotes speak for the topic: its most frequent polarity first, then the comments that say little else.
     const weight = (polarity: string) => members.filter((t) => t.on(label) === polarity).reduce((n, t) => n + t.units.length, 0)
-    // Two thirds of requests make a topic of requests. Fewer do not soften it: a complaint next to a wish is not a divided opinion.
-    const votes = members.flatMap((t) => t.units.map(() => t.on(label)))
-    const tone = polariteDuTheme(votes)
-    tones.set(label, tone === 'mixed' ? polariteDuTheme(votes.filter((v) => v !== 'neutral')) : tone)
+    tones.set(label, toneOfTopic(members.flatMap((t) => t.units.map(() => t.on(label)))))
     const quoted = [...members].sort((a, b) => weight(b.on(label)) - weight(a.on(label)) || a.about.length - b.about.length).slice(0, MAX_QUOTES)
     return [{ label, unites: units, citations: quoted.map((t) => ({ k: t.units[0], verbatim: wording.get(t.units[0]) ?? t.text })) }]
   })
@@ -152,12 +162,13 @@ export function buildSorting({ componentId, card }: CommentCard, texts: Text[], 
     },
     card,
   )
-  const requests = new Map(placed.flatMap((t) => (t.demande.length > 0 ? t.units.map((k) => [k, t.demande] as const) : [])))
+  // A comment can praise one topic and complain about another: the synthesis counts complaints topic by topic.
+  const kept = new Map(placed.flatMap((t) => t.units.map((k) => [k, { ...(t.demande.length > 0 ? { demandes: t.demande } : {}), tons: Object.fromEntries(t.about.map((topic) => [topic, t.on(topic)])) }] as const)))
   return {
     enrichment: {
       ...enrichment,
       themes: enrichment.themes.map((t) => ({ ...t, dominantPolarity: tones.get(t.label) ?? t.dominantPolarity })),
-      unites: enrichment.unites?.map((u) => (requests.has(u.k) ? { ...u, demandes: requests.get(u.k) } : u)),
+      unites: enrichment.unites?.map((u) => ({ ...u, ...kept.get(u.k) })),
     },
     stats,
   }

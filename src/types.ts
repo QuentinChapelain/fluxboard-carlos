@@ -44,6 +44,8 @@ export interface ThematicUnite {
   gravite: UniteGravite
   /** The topics on which this comment asks for something. */
   demandes?: string[]
+  /** What the comment says of each of its topics. */
+  tons?: Record<string, ThemePolarity>
 }
 
 export interface ThematicTheme {
